@@ -4,6 +4,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/notification"
 	"agentflow/internal/repo"
+	"agentflow/internal/runtime"
 	"errors"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -157,8 +158,19 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 		if model == "" {
 			model = domain.DefaultNotificationReportModel
 		}
-		if assistantAllowedModel(model, assistantKnownCatalog()) != model {
-			c.JSON(400, gin.H{"error": "请选择有效的 CodeBuddy 模型"})
+		engine, modelID := assistantModelEngine(model)
+		valid := false
+		switch engine {
+		case assistantEngineCodeBuddy:
+			valid = assistantAllowedModel(model, assistantKnownCatalog()) == model
+		case runtime.AgentCLIKimi:
+			valid = assistantValidEngineModel(modelID)
+			if shared, ok := h.repo.SharedKeyByProvider("kimi"); ok {
+				_, valid = assistantSponsoredModelFor(shared.Models, modelID)
+			}
+		}
+		if !valid {
+			c.JSON(400, gin.H{"error": "请选择有效的 CodeBuddy 模型，或共享 Kimi Key 允许的 Kimi Code 模型"})
 			return
 		}
 		bot.Model = model

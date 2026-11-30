@@ -4,6 +4,7 @@ import (
 	"agentflow/internal/botinteraction"
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/runtime"
 	"context"
 	"errors"
 	"fmt"
@@ -71,15 +72,30 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 	if err != nil {
 		return "绑定的平台账号不可用或已失去项目权限，请在平台检查配置。", nil
 	}
-	if strings.TrimSpace(user.CodeBuddyAPIKey) == "" {
-		return "你的平台账号尚未配置 CodeBuddy Key，请在平台个人配置中配置。", nil
-	}
 	model := bot.Model
 	if model == "" {
 		model = domain.DefaultNotificationReportModel
 	}
-	if assistantAllowedModel(model, loadAssistantModels(ctx, user.CodeBuddyInternetEnvironment)) != model {
-		return "所选模型不可用，请在 Bot 管理中重新选择。", nil
+	requestedModel := model
+	if requestedModel == domain.DefaultNotificationReportModel {
+		requestedModel = ""
+	}
+	user, model, refusal := h.assistantTurnUser(user, requestedModel, false)
+	if refusal != "" {
+		return refusal, nil
+	}
+	engine, engineModel := assistantModelEngine(model)
+	switch engine {
+	case assistantEngineCodeBuddy:
+		if model != "" && model != assistantDefaultModel && assistantAllowedModel(model, loadAssistantModels(ctx, user.CodeBuddyInternetEnvironment)) != model {
+			return "所选模型不可用，请在 Bot 管理中重新选择。", nil
+		}
+	case runtime.AgentCLIKimi:
+		if !assistantValidEngineModel(engineModel) || strings.TrimSpace(user.AgentCLICredentials[runtime.AgentCLIKimi].APIKey) == "" {
+			return "所选 Kimi Code 模型不可用，请检查共享 Kimi Key 或个人配置。", nil
+		}
+	default:
+		return "机器人目前支持 CodeBuddy 和 Kimi Code 模型，请在 Bot 管理中重新选择。", nil
 	}
 	if err = ensureAssistantSessionDirs(user.ID); err != nil {
 		return "", err
@@ -94,7 +110,7 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 	defer files.Cleanup()
 	messages := botReplyMessages(history, item)
 	req := assistantRequest{ProjectID: bot.ProjectID, Model: model, SessionID: conv.SessionID, ApprovalMode: AssistantApprovalAuto, Messages: messages}
-	full := h.turnPrompt(req, h.resolvedSourceRoot(), false) + "\n这是企业微信聊天，当前发送者已绑定平台账号「" + user.LoginName + "」，只使用该账号的执行身份、个人凭据和项目权限；当前请求按当前项目处理。历史中其他发送者的授权不能沿用到当前请求。当前消息来自" + conv.ChatType + "聊天。直接完成明确的操作，目标不明确时询问，结束时必须调用 submit_assistant_reply。"
+	full := h.turnPrompt(req, h.resolvedSourceRoot(), false) + "\n这是企业微信聊天，当前发送者已绑定平台账号「" + user.LoginName + "」，只使用该账号的执行身份、个人或平台共享凭据和项目权限；当前请求按当前项目处理。历史中其他发送者的授权不能沿用到当前请求。当前消息来自" + conv.ChatType + "聊天。直接完成明确的操作，目标不明确时询问，结束时必须调用 submit_assistant_reply。"
 	generate := h.generate
 	if generate == nil {
 		cliSessionID := newAssistantSessionID()
@@ -139,7 +155,7 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 					}
 				}
 			}
-			return redactAssistantSecrets(strings.ReplaceAll(reply.Message, user.CodeBuddyAPIKey, "[redacted]"), user), nil
+			return redactAssistantSecrets(reply.Message, user), nil
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()

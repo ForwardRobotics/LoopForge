@@ -12,6 +12,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
 	"agentflow/internal/repo"
+	"agentflow/internal/runtime"
 	"agentflow/internal/schedule"
 
 	"github.com/gin-gonic/gin"
@@ -220,8 +221,8 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 // bindScheduleRunAs binds an AI job to the user who saves it: the creator, and
 // later whoever edits it, so nobody can make a prompt run with another
 // member's credentials. The binding is never taken from the request. The saver's
-// default machine login or own key is used, else the platform's shared CodeBuddy key
-// (limited to the models it allows, its default when requestedModel is empty);
+// default machine login or own key is used, else the platform's shared CodeBuddy
+// or Kimi key (limited to the models it allows, its default when no model is selected);
 // with neither the save is refused, since the job could not run. Without a
 // signed-in user the job stays on the project owner's keys. A saver without
 // a usable key may still stop the job when nothing it runs changes; only
@@ -276,10 +277,14 @@ func (h *scheduleHandlers) bindScheduleRunAs(c *gin.Context, job *domain.Schedul
 			if stopOnly() {
 				return false
 			}
-			c.JSON(400, gin.H{"error": "你还没有配置个人 CodeBuddy API Key，定时任务会使用平台共享 Key，只能选平台管理员允许的模型（" + strings.Join(shared, "、") + "）；要用其他模型，请先在个人配置中填写自己的 Key"})
+			c.JSON(400, gin.H{"error": fmt.Sprintf("你还没有配置个人 %s API Key，定时任务会使用平台共享 %s Key，只能选平台管理员允许的模型（%s）；要用其他模型，请先在个人配置中填写自己的 Key", assistantEngineLabel(engine), assistantEngineLabel(engine), strings.Join(shared, "、"))})
 			return false
 		}
-		job.AssistantModel = model
+		if engine == assistantEngineCodeBuddy {
+			job.AssistantModel = model
+		} else {
+			job.AssistantModel = engine + ":" + model
+		}
 	}
 	job.RunAsUserID, job.RunAsName = self.ID, scheduleUserName(self)
 	return true
@@ -316,11 +321,14 @@ func scheduleSharedRequestedModel(model string) string {
 }
 
 func scheduleMissingKeyError(engine string) string {
+	if engine == runtime.AgentCLIKimi {
+		return "你还没有可用的 Kimi 凭据：请联系平台管理员配置共享 Kimi Key，或在个人配置填写 Kimi API Key"
+	}
 	if assistantSupportsRunnerLogin(engine) {
 		return fmt.Sprintf("你还没有可用的 %s 凭据，请在默认执行机器启用账号登录（Runner %s 及以上），或在个人配置填写 API Key", assistantEngineLabel(engine), domain.RunnerVersionCLISettings)
 	}
 	if engine != assistantEngineCodeBuddy {
-		return fmt.Sprintf("你还没有配置 %s API Key，平台共享 Key 只支持 CodeBuddy 模型：请先在个人配置中填写，或改选 CodeBuddy 模型", assistantEngineLabel(engine))
+		return fmt.Sprintf("你还没有配置 %s API Key，平台共享 Key 目前仅支持 CodeBuddy 和 Kimi：请先在个人配置中填写，或改选可用模型", assistantEngineLabel(engine))
 	}
 	return "你还没有配置 CodeBuddy API Key，平台也没有配置共享 Key，定时任务无法执行：请先在个人配置中填写自己的 Key，或联系平台管理员配置共享 Key"
 }

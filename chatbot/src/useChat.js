@@ -150,6 +150,7 @@ export function useChat() {
   );
   const currentId = useRef(activeId),
     sessionRef = useRef(session),
+    lastSuccessfulChoice = useRef(null),
     projectRef = useRef(projectId),
     globalProject = useRef(initialProject),
     submittingRef = useRef(false),
@@ -214,7 +215,9 @@ export function useChat() {
       sessionRef.current = null;
       setSession(null);
       executionMachines.resetMachine();
-      setSelection((options) => ({ executor: id ? options.executor : storedExecutor(), model: null, effort: null }));
+      setSelection((options) => id
+        ? { executor: options.executor, model: null, effort: null }
+        : (lastSuccessfulChoice.current || { executor: storedExecutor(), model: null, effort: null }));
       setSandboxProfileId("");
       currentId.current = id;
       setActiveId(id);
@@ -1230,13 +1233,16 @@ export function useChat() {
         projectId: s.projectId || "",
         runId: s.runId || "",
         executor,
-        // 🚨 核心修改：改为 model，不要让它被赞助模型强行替换，否则你选的 deepseek 会被覆盖！
-        model: model,
-        effort: activeEffort,
+        // Submit the model returned by modelForRequest. It is the selected
+        // executor/model pair after catalog validation; using the stale
+        // `model` state here could send a project-reset value such as the
+        // CodeBuddy default even when the picker shows DeepSeek.
+        ...chosen,
         approvalMode,
         messages,
       });
       if (currentId.current === s.id) {
+        lastSuccessfulChoice.current = { executor, ...chosen };
         setSession((old) => old?.id === s.id ? { ...old, executionTargetLocked: true,
           executionTarget: g.executionTarget || executionTarget } : old);
         setGeneration(g);

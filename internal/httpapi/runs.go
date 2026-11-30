@@ -142,6 +142,17 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			}
 			repositories = []domain.RepositoryContext{repositoryRunContext(repoDef)}
 		}
+		// Agent-based generic delivery SOPs are code-context workflows. Starting
+		// one without a repository creates a valid-looking run whose first
+		// requirement/design artifacts are necessarily speculative. Reject it
+		// before the engine persists the run or creates a workspace.
+		if wf, ok := h.repo.Workflow(req.WorkflowID); ok && wf.Generic && workflowHasAgentNode(wf) && len(repositories) == 0 {
+			c.JSON(http.StatusConflict, map[string]string{
+				"error": "该 SOP 需要绑定代码仓库后才能启动",
+				"code":  "repository_required",
+			})
+			return
+		}
 		v, err := h.engine.StartWithRepositoriesContext(req.WorkflowID, req.Input, repositories, domain.TelemetryContext{ProjectID: req.ProjectID, ResponsibleUserID: responsibleUserID})
 		if err != nil {
 			respond(c, err)
@@ -151,6 +162,16 @@ func (h *runsHandlers) runs(c *gin.Context) {
 		return
 	}
 }
+
+func workflowHasAgentNode(wf domain.WorkflowDefinition) bool {
+	for _, node := range wf.Nodes {
+		if strings.EqualFold(strings.TrimSpace(node.Type), "agent") {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *runsHandlers) run(c *gin.Context) {
 	id := c.Param("id")
 	switch c.FullPath() {

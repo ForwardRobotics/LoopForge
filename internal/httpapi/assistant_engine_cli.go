@@ -312,4 +312,4 @@ func writeCodexThread(root, sessionID, threadID string) error {
 	return os.WriteFile(codexThreadsPath(root), data, 0o600)
 }
 
-var errAssistantEngineUnsupported = errors.New("该调用只支持 CodeBuddy 模型")
+var errAssistantEngineUnsupported = errors.New("该调用不支持所选执行引擎")

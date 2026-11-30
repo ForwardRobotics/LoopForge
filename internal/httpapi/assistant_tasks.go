@@ -14,6 +14,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
+	"agentflow/internal/runtime"
 	"github.com/gin-gonic/gin"
 )
 
@@ -239,6 +240,12 @@ func (h *assistantHandlers) executeAssistantTask(ctx context.Context, user domai
 	if machine.ID != "" && !machineOffline {
 		target = &domain.AssistantExecutionTarget{Pool: domain.ExecutionModeRunner, RunnerID: machine.ID}
 	} else {
+		// Kimi has a platform-level shared credential path as well as personal
+		// credentials. Make it visible to this preflight; the generation handler
+		// independently resolves the same shared key and enforces its model list.
+		if engine == runtime.AgentCLIKimi {
+			user = h.addSharedAgentCLIKeys(user)
+		}
 		if key, _ := assistantEngineCredential(user, engine); key == "" {
 			if machineOffline {
 				return fail(fmt.Sprintf("未配置 %s API Key。请启动 Runner，或在个人配置中填写 Key 后重试", assistantEngineLabel(engine)))

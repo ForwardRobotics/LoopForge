@@ -318,11 +318,9 @@ func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, 
 			if !selected {
 				return stored, "", fmt.Sprintf("平台共享 %s Key 未开放模型 %s", assistantEngineLabel(cli), strings.TrimPrefix(model, engine+":"))
 			}
-			// The UI catalog uses the CLI's short model IDs (for example
-			// k3.1-pro), while the shared-key allow-list may contain the
-			// provider-qualified ID (kimi-k3.1-pro).  Carry the admitted ID
-			// into the actual CLI invocation; otherwise Kimi receives the
-			// short alias and the Moonshot API rejects it as not found.
+			// Preserve the provider-qualified ID selected by the shared-key
+			// allow-list. Custom Kimi gateways may require IDs such as
+			// kimi-k3.1-pro even though the UI displays the short alias.
 			model = engine + ":" + admitted
 			if stored.AgentCLICredentials == nil {
 				stored.AgentCLICredentials = map[string]domain.AgentCLICredential{}

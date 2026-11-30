@@ -382,6 +382,20 @@ export default function App() {
     previousArtifacts = useRef({ id: null, ids: new Set(), baselined: false }),
     dialogInput = useRef(),
     composerPreviews = useRef(new Map());
+
+  const resizeComposerInput = useCallback(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 220) + "px";
+  }, []);
+
+  // Text can change without a native input event (draft restore, session
+  // switch, mention removal, or programmatic insertion). Keep the textarea
+  // height synchronized with the controlled React value in all those cases.
+  useLayoutEffect(() => {
+    resizeComposerInput();
+  }, [text, chat.activeId, resizeComposerInput]);
   // A requirement handed over by the workbench drafts in its own slot so the
   // project's unsent new-conversation draft and attachments stay untouched.
   const newDraftSlot = issueDraft && issueDraft.projectId === chat.projectId ? "issue:" + issueDraft.issueId : "new:" + chat.projectId;
@@ -2235,9 +2249,7 @@ export default function App() {
                               references,
                             ),
                       );
-                      e.target.style.height = "auto";
-                      e.target.style.height =
-                        Math.min(e.target.scrollHeight, 220) + "px";
+                      resizeComposerInput();
                     }}
                     onCompositionEnd={(e) =>
                       setMention(

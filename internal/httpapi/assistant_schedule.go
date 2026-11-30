@@ -8,6 +8,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
+	"agentflow/internal/runtime"
 	"agentflow/internal/schedule"
 )
 
@@ -80,6 +81,7 @@ func (h *assistantHandlers) runScheduleJobPromptResult(job domain.ScheduleJob, o
 	if prompt == "" {
 		return result, nil
 	}
+	engine, _ := assistantModelEngine(job.AssistantModel)
 	user, shared, err := h.scheduleJobAssistantUser(job, job.AssistantModel)
 	if err != nil {
 		return result, err
@@ -90,9 +92,13 @@ func (h *assistantHandlers) runScheduleJobPromptResult(job domain.ScheduleJob, o
 		// allows, and never silently switches to another one.
 		allowed, ok := assistantSponsoredModelFor(shared, scheduleSharedRequestedModel(model))
 		if !ok {
-			return result, fmt.Errorf("定时任务使用平台共享 Key 执行，只能用平台管理员允许的模型（%s），任务指定的 %s 不在其中，本次没有运行；请在定时任务里改选允许的模型，或在个人配置中填写自己的 Key", strings.Join(shared, "、"), model)
+			return result, fmt.Errorf("定时任务使用平台共享 %s Key 执行，只能用平台管理员允许的模型（%s），任务指定的 %s 不在其中，本次没有运行；请在定时任务里改选允许的模型，或在个人配置中填写自己的 Key", assistantEngineLabel(engine), strings.Join(shared, "、"), model)
 		}
-		model = allowed
+		if engine == assistantEngineCodeBuddy {
+			model = allowed
+		} else {
+			model = engine + ":" + allowed
+		}
 	}
 	task := assistantTask{
 		Name:          job.Name,
@@ -180,6 +186,9 @@ func (h *assistantHandlers) scheduleJobRunAsUser(job domain.ScheduleJob, engine 
 			return domain.User{}, nil, fmt.Errorf("任务保存人 %s 缺少 %s 凭据，请在其默认执行机器启用账号登录，或在个人配置填写 API Key", name, assistantEngineLabel(engine))
 		}
 		if engine != assistantEngineCodeBuddy {
+			if engine == runtime.AgentCLIKimi {
+				return domain.User{}, nil, fmt.Errorf("执行提示词需要 %s 的 Kimi 凭据：请在个人配置中填写 Kimi API Key，或联系平台管理员配置共享 Kimi Key", name)
+			}
 			return domain.User{}, nil, fmt.Errorf("执行提示词需要 %s 的 %s API Key：请在该账号的个人配置中配置", name, assistantEngineLabel(engine))
 		}
 		return domain.User{}, nil, fmt.Errorf("执行提示词需要 %s 的 CodeBuddy API Key，平台也没有配置共享 Key：请在该账号的个人配置中配置，或联系平台管理员配置共享 Key", name)
@@ -211,20 +220,46 @@ func scheduleHasPersonalCredential(r *repo.Store, user domain.User, engine strin
 }
 
 // scheduleCredentialUser keeps the actor's identity, substituting only the
-// CodeBuddy key and its environment when the platform sponsors the run.
+// matching platform credential when the actor has no personal key or runner
+// login for the selected engine.
 func scheduleCredentialUser(r *repo.Store, user domain.User, engine string) (domain.User, []string, bool) {
 	if scheduleHasPersonalCredential(r, user, engine) {
 		return user, nil, true
 	}
-	if engine != assistantEngineCodeBuddy || r == nil {
+	if r == nil {
 		return user, nil, false
 	}
-	key, found := r.SharedCodeBuddyKey()
+	provider := ""
+	switch engine {
+	case assistantEngineCodeBuddy:
+		provider = "codebuddy"
+	case runtime.AgentCLIKimi:
+		provider = "kimi"
+	}
+	if provider == "" {
+		return user, nil, false
+	}
+	var key repo.SharedCodeBuddyKey
+	var found bool
+	if provider == "codebuddy" {
+		key, found = r.SharedCodeBuddyKey()
+	} else {
+		key, found = r.SharedKeyByProvider(provider)
+	}
 	if !found || strings.TrimSpace(key.APIKey) == "" || len(key.Models) == 0 || (key.SponsorID != 0 && key.SponsorID == user.ID) {
 		return user, nil, false
 	}
-	user.CodeBuddyAPIKey = key.APIKey
-	user.CodeBuddyInternetEnvironment = key.InternetEnvironment
+	if provider == "codebuddy" {
+		user.CodeBuddyAPIKey = key.APIKey
+		user.CodeBuddyInternetEnvironment = key.InternetEnvironment
+	} else {
+		if user.AgentCLICredentials == nil {
+			user.AgentCLICredentials = map[string]domain.AgentCLICredential{}
+		}
+		user.AgentCLICredentials[runtime.AgentCLIKimi] = domain.AgentCLICredential{
+			APIKey: key.APIKey, BaseURL: key.InternetEnvironment, Protocol: runtime.AgentCLIProtocolChat,
+		}
+	}
 	return user, key.Models, true
 }
 

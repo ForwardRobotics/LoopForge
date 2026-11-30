@@ -287,7 +287,13 @@ func (h *assistantHandlers) models(c *gin.Context) {
 	}
 	if signedIn {
 		c.Header("Cache-Control", "private, no-store")
-		catalog.Engines = assistantEngineOptions(user, usingSharedKey)
+		engineUser := user
+		if _, ok := h.repo.SharedKeyByProvider("kimi"); ok && strings.TrimSpace(user.AgentCLICredentials[runtime.AgentCLIKimi].APIKey) == "" {
+			// Let schedule model discovery use the platform endpoint, then apply
+			// the shared key's allow-list below. The key itself is never returned.
+			engineUser = h.addSharedAgentCLIKeys(user)
+		}
+		catalog.Engines = assistantEngineOptions(engineUser, usingSharedKey)
 		var runnerLogin map[string]bool
 		if c.Query("schedule") == "1" {
 			runnerLogin = make(map[string]bool)
@@ -299,13 +305,14 @@ func (h *assistantHandlers) models(c *gin.Context) {
 				}
 			}
 		}
-		models, pending := assistantEngineModels(c.Request.Context(), user, runnerLogin)
+		models, pending := assistantEngineModels(c.Request.Context(), engineUser, runnerLogin)
 		// Users without their own Kimi credential borrow the platform key.
 		// The chat picker must expose only the database allow-list, even when
 		// the built-in CLI catalog or an old saved personal catalog has more.
 		if strings.TrimSpace(user.AgentCLICredentials[runtime.AgentCLIKimi].APIKey) == "" {
 			if sharedKimi, ok := h.repo.SharedKeyByProvider("kimi"); ok {
 				models = filterAssistantEngineModels(models, runtime.AgentCLIKimi, sharedKimi.Models)
+				models = appendSharedKimiModels(models, sharedKimi.Models)
 			}
 		}
 		catalog.Models = append(catalog.Models, models...)
@@ -328,6 +335,32 @@ func filterAssistantEngineModels(models []assistantModel, engine string, allowed
 		}
 	}
 	return filtered
+}
+
+func appendSharedKimiModels(models []assistantModel, allowed []string) []assistantModel {
+	for _, id := range allowed {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		found := false
+		for _, item := range models {
+			engine, modelID := assistantModelEngine(item.ID)
+			if engine == runtime.AgentCLIKimi {
+				if _, ok := assistantSponsoredModelFor([]string{id}, modelID); ok {
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			models = append(models, assistantModel{
+				ID: runtime.AgentCLIKimi + ":" + id, Name: id,
+				Family: assistantModelFamily(id, runtime.AgentCLIKimi), Engine: runtime.AgentCLIKimi,
+			})
+		}
+	}
+	return models
 }
 
 // Keep the CLI default as an execution fallback and for older saved records.

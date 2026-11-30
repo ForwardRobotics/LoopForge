@@ -3,6 +3,7 @@ package httpapi
 import (
 	"agentflow/internal/domain"
 	"agentflow/internal/notification"
+	"agentflow/internal/runtime"
 	"context"
 	"path/filepath"
 	"strings"
@@ -13,11 +14,32 @@ func (h *assistantHandlers) generateSOPReport(ctx context.Context, run domain.Ru
 }
 func (h *assistantHandlers) generateReport(ctx context.Context, run domain.Run, model, prompt, system string) (domain.AINotificationContent, error) {
 	user, ok := h.repo.User(run.ExecutionContext.ResponsibleUserID)
-	if !ok || strings.TrimSpace(user.CodeBuddyAPIKey) == "" {
+	if !ok {
 		return domain.AINotificationContent{}, notification.ErrReportCredentials
 	}
-	catalog := loadAssistantModels(ctx, user.CodeBuddyInternetEnvironment)
-	if assistantAllowedModel(model, catalog) != model {
+	requestedModel := strings.TrimSpace(model)
+	if requestedModel == domain.DefaultNotificationReportModel {
+		requestedModel = ""
+	}
+	var refusal string
+	user, model, refusal = h.assistantTurnUser(user, requestedModel, false)
+	if refusal != "" {
+		if strings.Contains(refusal, "模型") || strings.Contains(refusal, "未开放") {
+			return domain.AINotificationContent{}, notification.ErrReportModel
+		}
+		return domain.AINotificationContent{}, notification.ErrReportCredentials
+	}
+	engine, engineModel := assistantModelEngine(model)
+	switch engine {
+	case assistantEngineCodeBuddy:
+		if model != "" && model != assistantDefaultModel && assistantAllowedModel(model, loadAssistantModels(ctx, user.CodeBuddyInternetEnvironment)) != model {
+			return domain.AINotificationContent{}, notification.ErrReportModel
+		}
+	case runtime.AgentCLIKimi:
+		if !assistantValidEngineModel(engineModel) || strings.TrimSpace(user.AgentCLICredentials[runtime.AgentCLIKimi].APIKey) == "" {
+			return domain.AINotificationContent{}, notification.ErrReportCredentials
+		}
+	default:
 		return domain.AINotificationContent{}, notification.ErrReportModel
 	}
 
