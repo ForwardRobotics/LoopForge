@@ -26,7 +26,11 @@ const (
 // scripts contain no credentials; their private gateway capability is supplied
 // in the process environment and forwarded through the runner's control link.
 func InstallConversationApproval(root, provider string, command CommandSpec) (CommandSpec, error) {
-	hook := filepath.Join(root, "native-approval.py")
+	// The Docker conversation sandbox is created before this hook is installed.
+	// Keep the hook under the already-mounted writable CLI home; a root-level
+	// bind would be absent when the container is created and cannot be added
+	// afterwards on cluster runtimes.
+	hook := filepath.Join(root, "home", "native-approval.py")
 	if err := os.WriteFile(hook, []byte(conversationApprovalPython), 0600); err != nil {
 		return command, err
 	}

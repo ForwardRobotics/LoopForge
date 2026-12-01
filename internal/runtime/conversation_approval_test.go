@@ -296,7 +296,7 @@ func TestKimiHookCommandBlocksOnEveryHookFailure(t *testing.T) {
 	if code := run(t.TempDir()); code != 2 {
 		t.Fatalf("missing interpreter exited %d", code)
 	}
-	if err := os.WriteFile(filepath.Join(root, "native-approval.py"), []byte("raise RuntimeError('crash')\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "home", "native-approval.py"), []byte("raise RuntimeError('crash')\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if code := run(pythonDir); code != 2 {

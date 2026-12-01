@@ -21,7 +21,21 @@ func writeConversationAttachments(root string, req assistantRequest) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
+	// A later turn may refer to an image from an earlier message without
+	// uploading it again. Materialize every attachment still referenced by
+	// the conversation transcript, not only attachments listed on this turn.
+	ids := make(map[string]bool, len(req.attachmentIDs))
 	for id := range req.attachmentIDs {
+		ids[id] = true
+	}
+	for _, message := range req.Messages {
+		for _, attachment := range message.Attachments {
+			if strings.TrimSpace(attachment.ID) != "" {
+				ids[attachment.ID] = true
+			}
+		}
+	}
+	for id := range ids {
 		owner := req.attachmentOwners[id]
 		record, file, err := openWorkbenchAttachment(owner, id)
 		if err != nil {
