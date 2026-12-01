@@ -180,6 +180,12 @@ func AgentCLICommand(kind string, o AgentCLICommandOptions) CommandSpec {
 		argv = append(append(argv, extra...), "-p", prompt)
 	case AgentCLIKimi:
 		argv = []string{binary, "--output-format", "stream-json"}
+		if model != "" {
+			// Keep the model explicit on every invocation. The platform also
+			// writes config.toml, but Kimi must not depend on discovering that
+			// file through HOME/KIMI_CODE_HOME in a fresh sandbox.
+			argv = append(argv, "--model", model)
+		}
 		if resume != "" {
 			argv = append(argv, "-S", resume)
 		}

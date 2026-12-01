@@ -47,7 +47,11 @@ func prepareAssistantAgentCLIInvocation(kind string, o assistantEngineInvocation
 	}
 	agentFile := ""
 	if kind == runtime.AgentCLIKimi {
-		agentFile = filepath.Join(o.Root, "kimi-agent.md")
+		// Use a per-invocation file. A stale conversation workspace may contain
+		// kimi-agent.md as a directory after an interrupted materialization;
+		// reusing that path makes Kimi fail with EISDIR before the first turn.
+		// The -system.md suffix is accepted by the conversation asset boundary.
+		agentFile = filepath.Join(o.Root, "kimi-agent-"+newAssistantSessionID()+"-system.md")
 		// Kimi binds an agent at session creation. Keep its native tools stable
 		// across resumes; the per-invocation PreToolUse hook gates each mode.
 		if err := runtime.WriteKimiConversationAgent(agentFile, o.SystemPrompt, false); err != nil {

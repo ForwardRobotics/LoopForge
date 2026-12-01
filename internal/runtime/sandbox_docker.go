@@ -197,7 +197,12 @@ func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink 
 			defer cancel()
 			stopArgs := append(append(append([]string{"exec"}, toolchain...), s.name), dockerConversationStopArgv(processFile)...)
 			if stopErr := exec.CommandContext(stopCtx, "docker", stopArgs...).Run(); stopErr != nil {
-				err = errors.Join(err, fmt.Errorf("停止 CLI 子进程失败: %w", stopErr))
+				// Cleanup happens after the command returns and may race with
+				// container/workspace teardown. Do not turn a successful CLI run
+				// into a failed run solely because its supervisor disappeared.
+				if err != nil {
+					err = errors.Join(err, fmt.Errorf("停止 CLI 子进程失败: %w", stopErr))
+				}
 			}
 		}()
 	}

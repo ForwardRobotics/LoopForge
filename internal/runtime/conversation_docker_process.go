@@ -16,6 +16,14 @@ const dockerConversationProcessSupervisor = `import ctypes,json,os,signal,subpro
 path=sys.argv[1]
 stopped=path+'.stop'
 cancelled=False
+parent=os.path.dirname(path)
+if parent:
+    try:
+        os.makedirs(parent,exist_ok=True)
+    except FileNotFoundError:
+        # The container workspace may be torn down while the supervisor is
+        # exiting. In that case there is nothing left to publish or clean up.
+        sys.exit(0)
 def cancel(signum,frame):
     global cancelled
     cancelled=True
@@ -33,11 +41,24 @@ identity=stat(me)
 if identity is None or ctypes.CDLL(None,use_errno=True).prctl(36,1,0,0,0)!=0:
     sys.exit('native CLI requires Linux child subreaper support')
 def state(status):
+    parent=os.path.dirname(path)
+    if parent:
+        try:
+            os.makedirs(parent,exist_ok=True)
+        except FileNotFoundError:
+            return False
     temp=path+'.tmp'
-    fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
+    try:
+        fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
+    except FileNotFoundError:
+        return False
     with os.fdopen(fd,'w') as f:
         json.dump({'pid':me,'start':identity[1],'status':status},f)
-    os.replace(temp,path)
+    try:
+        os.replace(temp,path)
+    except FileNotFoundError:
+        return False
+    return True
 def descendants():
     rows={}
     for name in os.listdir('/proc'):
@@ -87,13 +108,15 @@ def cleanup(child):
 child=None
 code=1
 try:
-    state('running')
-    # The stop marker also fences cancellation before docker exec reaches
-    # this wrapper. A late launch cannot begin a new CLI after stop returned.
-    if not cancelled and not os.path.exists(stopped):
-        child=subprocess.Popen(sys.argv[2:],start_new_session=True)
-        while child.poll() is None and not cancelled and not os.path.exists(stopped):
-            time.sleep(0.05)
+    if state('running'):
+        # The stop marker also fences cancellation before docker exec reaches
+        # this wrapper. A late launch cannot begin a new CLI after stop returned.
+        if not cancelled and not os.path.exists(stopped):
+            child=subprocess.Popen(sys.argv[2:],start_new_session=True)
+            while child.poll() is None and not cancelled and not os.path.exists(stopped):
+                time.sleep(0.05)
+    else:
+        code=0
 finally:
     code=cleanup(child)
     state('done')
@@ -105,6 +128,9 @@ sys.exit(143 if cancelled or os.path.exists(stopped) else (code if code>=0 else 
 const dockerConversationProcessStop = `import json,os,signal,sys,time
 path=sys.argv[1]
 stopped=path+'.stop'
+parent=os.path.dirname(stopped)
+if parent:
+    os.makedirs(parent,exist_ok=True)
 try:
     fd=os.open(stopped,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     os.close(fd)
