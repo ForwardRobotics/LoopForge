@@ -158,7 +158,7 @@ func TestApplyAgentCLICredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	toml, _ := os.ReadFile(filepath.Join(home, ".kimi-code", "config.toml"))
-	if env["KIMI_CODE_HOME"] != "/w/home/.kimi-code" || !strings.Contains(string(toml), `type = "openai_responses"`) || !strings.Contains(string(toml), `capabilities = ["thinking", "tool_use", "image_in"]`) || strings.Contains(string(toml), "secret-key") {
+	if env["KIMI_CODE_HOME"] != "/w/home/.kimi-code" || !strings.Contains(string(toml), `default_model = "m"`) || !strings.Contains(string(toml), `[models."m"]`) || !strings.Contains(string(toml), `model = "m"`) || !strings.Contains(string(toml), `type = "openai_responses"`) || !strings.Contains(string(toml), `capabilities = ["thinking", "tool_use", "image_in"]`) || strings.Contains(string(toml), "secret-key") {
 		t.Fatalf("kimi config: %v\n%s", env, toml)
 	}
 	if env["KIMI_CODE_NO_AUTO_UPDATE"] != "1" {

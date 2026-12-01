@@ -780,7 +780,35 @@ func (s *dockerSandbox) start(ctx context.Context, recreate bool) error {
 		args = append(args, "--network", network)
 	}
 	if root := s.requirements.ConversationRoot; root != "" {
-		args = append(args, "-v", root+":"+root+":ro", "-v", filepath.Join(root, "home")+":"+filepath.Join(root, "home"), "-v", workspace+":"+filepath.Join(root, "ws"))
+		// Do not bind the whole conversation root read-only and then mount
+		// writable children below it. Docker/runc on some cluster nodes tries
+		// to create those child mountpoints in the read-only parent and fails
+		// with "mkdirat ... read-only file system". The root itself is only a
+		// namespace anchor; the children below are the paths the CLI needs.
+		args = append(args,
+			"-v", filepath.Join(root, "home")+":"+filepath.Join(root, "home"),
+			"-v", workspace+":"+filepath.Join(root, "ws"),
+		)
+		attachments := filepath.Join(root, "attachments")
+		if info, err := os.Stat(attachments); err == nil && info.IsDir() {
+			// Attachments are immutable inputs for the CLI. Mount this subtree
+			// explicitly because the conversation root is intentionally not
+			// mounted as a whole on cluster Docker/runc runtimes.
+			args = append(args, "-v", attachments+":"+attachments+":ro")
+		} else if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("inspect conversation attachments %s: %w", attachments, err)
+		}
+		// These generated files live at the conversation root rather than
+		// under home/ws. Mount them individually; mounting the whole root and
+		// then mounting writable children breaks on some cluster runtimes.
+		for _, name := range []string{"native-approval.py", "kimi-agent.md", "kimi-system.md", "current-mcp.json", "current-settings.json"} {
+			file := filepath.Join(root, name)
+			if _, err := os.Stat(file); err == nil {
+				args = append(args, "-v", file+":"+file+":ro")
+			} else if !os.IsNotExist(err) {
+				return fmt.Errorf("inspect conversation asset %s: %w", file, err)
+			}
+		}
 		guards, err := conversationGuardMounts(root)
 		if err != nil {
 			return err

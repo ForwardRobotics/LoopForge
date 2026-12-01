@@ -457,14 +457,16 @@ func ApplyAgentCLICredential(kind string, cred ProviderCredential, options Agent
 		}
 	case AgentCLIKimi:
 		providerType := map[string]string{AgentCLIProtocolChat: "openai", AgentCLIProtocolResponses: "openai_responses", AgentCLIProtocolMessages: "anthropic"}[protocol]
-		lines := []string{`default_model = "agentflow"`, "", "[providers.agentflow]"}
+		// Kimi resolves --model against the keys under [models]. Keep the
+		// configured key identical to the Agent's real model ID.
+		lines := []string{"default_model = " + strconv.Quote(model), "", "[providers.agentflow]"}
 		if baseURL == "" {
 			lines = append(lines, `type = "kimi"`)
 		} else {
 			lines = append(lines, "type = "+strconv.Quote(providerType), "base_url = "+strconv.Quote(baseURL))
 		}
 		lines = append(lines, "api_key_env = "+strconv.Quote(agentCLIKeyEnv), "",
-			"[models.agentflow]", `provider = "agentflow"`, "model = "+strconv.Quote(model),
+			"[models."+strconv.Quote(model)+"]", `provider = "agentflow"`, "model = "+strconv.Quote(model),
 			"max_context_size = 262144")
 		effort := strings.TrimSpace(options.Effort)
 		if err := domain.ValidateAgentEffort(effort, kind); err != nil {
