@@ -170,6 +170,9 @@ func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink 
 	if err != nil {
 		return "", err
 	}
+	if err := s.syncConversationFiles(ctx); err != nil {
+		return "", err
+	}
 	args := []string{"exec"}
 	if command.Stdin != nil || isManagedClaude(command) {
 		args = append(args, "-i")
@@ -210,6 +213,41 @@ func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink 
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Stdin = command.Stdin
 	return runCommand(cmd, sink, command)
+}
+
+// syncConversationFiles copies files generated after the Docker container was
+// created. Directory bind mounts can retain an older inode on cluster Docker
+// runtimes, so Kimi's dynamic agent and approval files must be copied into the
+// live container immediately before starting the CLI. This also repairs
+// single-file mounts that Docker created as directories when their source file
+// did not exist yet.
+func (s *dockerSandbox) syncConversationFiles(ctx context.Context) error {
+	root := strings.TrimSpace(s.requirements.ConversationRoot)
+	if root == "" {
+		return nil
+	}
+	for _, name := range []string{"home/kimi-agent.md", "home/native-approval.py", "home/.kimi-code/config.toml"} {
+		source := filepath.Join(root, filepath.FromSlash(name))
+		if _, err := os.Stat(source); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("inspect conversation file %s: %w", source, err)
+		}
+		destination := filepath.Join(root, filepath.FromSlash(name))
+		parent := filepath.Dir(destination)
+		if output, err := exec.CommandContext(ctx, "docker", "exec", s.name, "mkdir", "-p", parent).CombinedOutput(); err != nil {
+			return fmt.Errorf("prepare conversation file directory %s: %w: %s", name, err, strings.TrimSpace(string(output)))
+		}
+		if name == "home/.kimi-code/config.toml" {
+			if output, err := exec.CommandContext(ctx, "docker", "exec", s.name, "rm", "-rf", "--", destination).CombinedOutput(); err != nil {
+				return fmt.Errorf("prepare Kimi config %s: %w: %s", name, err, strings.TrimSpace(string(output)))
+			}
+		}
+		if output, err := exec.CommandContext(ctx, "docker", "cp", source, s.name+":"+destination).CombinedOutput(); err != nil {
+			return fmt.Errorf("同步对话文件 %s: %w: %s", name, err, strings.TrimSpace(string(output)))
+		}
+	}
+	return nil
 }
 
 // dockerWorkspaceExecArgv runs argv inside /workspace without docker exec -w.

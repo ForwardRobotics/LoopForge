@@ -67,7 +67,7 @@ func configureProcessConversationSandbox(s *processSandbox, root string) error {
 // directory prevents a native rename of its parent from replacing an ro file.
 var conversationGuardFiles = []string{
 	"home/.cursor/hooks.json", "home/.gemini/config/hooks.json",
-	"home/.kimi-code/config.toml", "home/.config/opencode/opencode.json",
+	"home/.config/opencode/opencode.json",
 	"home/.config/opencode/plugins/loopforge-approval.js",
 	"home/.pi/agent/extensions/loopforge-approval.ts",
 	"home/.zcode/cli/config.json",

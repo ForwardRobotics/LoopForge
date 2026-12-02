@@ -49,7 +49,10 @@ func onDemandCLICatalog() map[string]onDemandCLI {
 		"opencode":    {Engine: "opencode", Binary: "opencode", Package: "opencode-ai"},
 		"cursor":      {Engine: "cursor", Binary: "cursor-agent", Script: cursorInstallScript},
 		"agy":         {Engine: "agy", Binary: "agy", Script: agyInstallScript},
-		"kimi":        {Engine: "kimi", Binary: "kimi", Package: "@moonshot-ai/kimi-code"},
+		// Keep the runtime installer aligned with the published sandbox image.
+		// A floating Kimi version can change the native session format between
+		// turns, making resume fail when a conversation lands on another pod.
+		"kimi":        {Engine: "kimi", Binary: "kimi", Package: "@moonshot-ai/kimi-code@2.5.2"},
 		"pi":          {Engine: "pi", Binary: "pi", Package: "@earendil-works/pi-coding-agent"},
 		"dsh":         {Engine: "dsh", Binary: "dsh", Package: "@deepseek-ai/dsh@" + DeepSeekHarnessVersion, RelaxEngines: true, Bundled: true},
 	}
