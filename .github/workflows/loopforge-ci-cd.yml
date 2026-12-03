@@ -96,7 +96,7 @@ jobs:
           payload="$(jq -cn \
             --arg workflowId "$LOOPFORGE_WORKFLOW_ID" \
             --arg projectId "$LOOPFORGE_PROJECT_ID" \
-            --argjson input "$input_json" \
+            --arg input "$input_json" \
             '{
               workflowId: $workflowId,
               projectId: $projectId,
