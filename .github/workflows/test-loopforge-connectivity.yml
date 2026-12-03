@@ -1,0 +1,52 @@
+name: Test LoopForge Connectivity
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  connectivity:
+    runs-on: self-hosted
+
+    steps:
+      - name: Show runner information
+        run: |
+          set -euo pipefail
+          echo "Runner hostname: $(hostname)"
+          echo "Runner OS: $(uname -a)"
+
+      - name: Test LoopForge API
+        env:
+          LOOPFORGE_API_URL: ${{ vars.LOOPFORGE_API_URL }}
+          LOOPFORGE_API_TOKEN: ${{ secrets.LOOPFORGE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          : "${LOOPFORGE_API_URL:?LOOPFORGE_API_URL is missing}"
+          : "${LOOPFORGE_API_TOKEN:?LOOPFORGE_API_TOKEN is missing}"
+
+          echo "Testing URL: ${LOOPFORGE_API_URL}"
+
+          status_code="$(
+            curl --silent --show-error \
+              --output /tmp/loopforge-response.json \
+              --write-out '%{http_code}' \
+              --connect-timeout 10 \
+              --max-time 30 \
+              -H "Authorization: Bearer ${LOOPFORGE_API_TOKEN}" \
+              -H "Accept: application/json" \
+              "${LOOPFORGE_API_URL%/}/api/runs?limit=1"
+          )"
+
+          echo "HTTP status: ${status_code}"
+
+          if [[ ! "$status_code" =~ ^2[0-9][0-9]$ ]]; then
+            echo "LoopForge response:"
+            cat /tmp/loopforge-response.json
+            exit 1
+          fi
+
+          jq . /tmp/loopforge-response.json
+          echo "LoopForge connectivity test passed."
