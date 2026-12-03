@@ -12,6 +12,7 @@ bash scripts/build-binaries.sh
 if [[ ! -f .local/admin-password ]]; then
   (umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(18))' > .local/admin-password)
 fi
+docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u loopforge loopforge' < migrations/036_git_http_credentials.sql
 .local/bin/loopforge-account -user admin -admin < .local/admin-password
 bash scripts/install-observability-schema.sh
 docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u loopforge loopforge' < migrations/seed/001_public_catalog.sql

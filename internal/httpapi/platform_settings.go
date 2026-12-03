@@ -20,8 +20,8 @@ import (
 
 // platformAdminWrite admits a platform administrator's change: an API token,
 // or a same-origin browser request (the session cookie alone is not enough).
-func (h *usersHandlers) platformAdminWrite(c *gin.Context) bool {
-	if !h.isPlatformAdmin(c.Request) {
+func (d deps) platformAdminWrite(c *gin.Context) bool {
+	if !d.isPlatformAdmin(c.Request) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "只有平台管理员可以执行该操作"})
 		return false
 	}
@@ -149,7 +149,82 @@ func (h *usersHandlers) resetPlatformAccountPassword(c *gin.Context) {
 	c.JSON(http.StatusOK, account)
 }
 
+func (h *usersHandlers) deletePlatformAccount(c *gin.Context) {
+	if !h.platformAdminWrite(c) {
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "valid user id is required"})
+		return
+	}
+	actor, ok := h.requestUser(c.Request, true)
+	if !ok || actor.ID == id {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "不能删除当前登录的管理员账号"})
+		return
+	}
+	account := h.platformAccount(id)
+	if account.LoginName == "" {
+		c.JSON(http.StatusNotFound, gin.H{"error": "账号不存在"})
+		return
+	}
+	if account.Admin {
+		accounts, listErr := h.repo.ListPlatformAccounts()
+		if listErr != nil {
+			respond(c, listErr)
+			return
+		}
+		otherAdmin := false
+		for _, candidate := range accounts {
+			if candidate.Admin && candidate.UserID != id {
+				otherAdmin = true
+				break
+			}
+		}
+		if !otherAdmin {
+			c.JSON(http.StatusConflict, gin.H{"error": "不能删除最后一个平台管理员"})
+			return
+		}
+	}
+	if err := h.repo.DeletePlatformAccount(id); err != nil {
+		if errors.Is(err, repo.ErrAccountHasActiveWork) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": true, "userId": id})
+}
+
 var sharedModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+
+// sharedCodeBuddyModels normalizes the allow list of the shared CodeBuddy
+// key: blanks and duplicates are dropped in submission order, every ID must
+// match sharedModelPattern, and the list must hold 1..MaxSharedCodeBuddyModels
+// entries. The error text is shown to the administrator as is.
+func sharedCodeBuddyModels(raw []string) ([]string, error) {
+	var models []string
+	seen := map[string]bool{}
+	for _, value := range raw {
+		id := strings.TrimSpace(value)
+		if id == "" || seen[id] {
+			continue
+		}
+		if !sharedModelPattern.MatchString(id) {
+			return nil, errors.New("模型 ID 格式不正确：" + id)
+		}
+		seen[id] = true
+		models = append(models, id)
+	}
+	if len(models) == 0 {
+		return nil, errors.New("请至少选择一个允许使用的模型")
+	}
+	if len(models) > repo.MaxSharedCodeBuddyModels {
+		return nil, fmt.Errorf("最多选择 %d 个模型", repo.MaxSharedCodeBuddyModels)
+	}
+	return models, nil
+}
 
 type platformCodeBuddyKeyResponse struct {
 	repo.PlatformCodeBuddyKeyStatus
@@ -189,6 +264,7 @@ func (h *usersHandlers) platformCodeBuddyKey(c *gin.Context) {
 		if !h.platformAdminWrite(c) {
 			return
 		}
+		// 🚨 修复：这里不要 provider，直接清理 CodeBuddy Key
 		if err := h.repo.ClearPlatformCodeBuddyKey(); err != nil {
 			respond(c, err)
 			return
@@ -223,6 +299,98 @@ func (h *usersHandlers) savePlatformCodeBuddyKey(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "API Key 格式不正确"})
 		return
 	}
+	models, err := sharedCodeBuddyModels(input.Models)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	var actorID int64
+	if current, ok := h.requestUser(c.Request, true); ok {
+		actorID = current.ID
+	}
+	err = h.repo.SetPlatformCodeBuddyKey(repo.PlatformCodeBuddyKeyUpdate{APIKey: key, InternetEnvironment: environment, Models: models}, actorID)
+	if errors.Is(err, repo.ErrSharedCodeBuddyKeyRequired) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请填写 CodeBuddy API Key"})
+		return
+	}
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, h.repo.PlatformCodeBuddyKeyStatus())
+}
+
+
+// ==========================================
+// 新增：管理员配置 Kimi / DeepSeek 共享 Key 的接口
+// ==========================================
+
+type platformKimiKeyResponse struct {
+	repo.PlatformKimiKeyStatus
+	Catalog []assistantModel `json:"catalog"`
+}
+
+func (h *usersHandlers) platformKimiKey(c *gin.Context) {
+	switch c.Request.Method {
+	case http.MethodGet:
+		if !h.isPlatformAdmin(c.Request) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "只有平台管理员可以查看共享 Key"})
+			return
+		}
+		provider := normalizeKimiProvider(c.Query("provider"))
+		status := h.repo.PlatformKimiKeyStatus(provider)
+		c.JSON(http.StatusOK, platformKimiKeyResponse{PlatformKimiKeyStatus: status})
+	case http.MethodPut:
+		h.savePlatformKimiKey(c)
+	case http.MethodDelete:
+		if !h.platformAdminWrite(c) {
+			return
+		}
+		// 🚨 修复：在这里定义并使用 provider
+		provider := normalizeKimiProvider(c.Query("provider"))
+		if err := h.repo.ClearPlatformKimiKey(provider); err != nil {
+			respond(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, h.repo.PlatformKimiKeyStatus(provider))
+	default:
+		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "method not allowed"})
+	}
+}
+
+func (h *usersHandlers) savePlatformKimiKey(c *gin.Context) {
+	if !h.platformAdminWrite(c) {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	var input struct {
+		Provider string   `json:"provider"`
+		APIKey   string   `json:"apiKey"`
+		BaseURL  string   `json:"baseUrl"`
+		Models   []string `json:"models"`
+	}
+	if c.ShouldBindJSON(&input) != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid shared key request"})
+		return
+	}
+	provider := normalizeKimiProvider(input.Provider)
+	
+	key := strings.TrimSpace(input.APIKey)
+	if len(key) > 4096 || strings.ContainsAny(key, " \t\r\n") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "API Key 格式不正确"})
+		return
+	}
+	
+	// 默认使用 Kimi 官方 API 地址
+	baseURL := strings.TrimSpace(input.BaseURL)
+	if baseURL == "" {
+		if provider == "deepseek" {
+			baseURL = "https://api.deepseek.com/v1"
+		} else {
+			baseURL = "https://api.moonshot.cn/v1"
+		}
+	}
+
 	var models []string
 	seen := map[string]bool{}
 	for _, raw := range input.Models {
@@ -230,6 +398,7 @@ func (h *usersHandlers) savePlatformCodeBuddyKey(c *gin.Context) {
 		if id == "" || seen[id] {
 			continue
 		}
+		// 复用现有的模型正则校验
 		if !sharedModelPattern.MatchString(id) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "模型 ID 格式不正确：" + id})
 			return
@@ -241,22 +410,30 @@ func (h *usersHandlers) savePlatformCodeBuddyKey(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请至少选择一个允许使用的模型"})
 		return
 	}
-	if len(models) > repo.MaxSharedCodeBuddyModels {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("最多选择 %d 个模型", repo.MaxSharedCodeBuddyModels)})
-		return
-	}
+	
 	var actorID int64
 	if current, ok := h.requestUser(c.Request, true); ok {
 		actorID = current.ID
 	}
-	err := h.repo.SetPlatformCodeBuddyKey(repo.PlatformCodeBuddyKeyUpdate{APIKey: key, InternetEnvironment: environment, Models: models}, actorID)
-	if errors.Is(err, repo.ErrSharedCodeBuddyKeyRequired) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请填写 CodeBuddy API Key"})
-		return
-	}
+	
+	// 调用我们在 repo 层写好的保存方法
+	err := h.repo.SetPlatformKimiKey(repo.PlatformKimiKeyUpdate{
+		Provider: provider,
+		APIKey:   key,
+		BaseURL:  baseURL,
+		Models:   models,
+	}, actorID)
+	
 	if err != nil {
 		respond(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, h.repo.PlatformCodeBuddyKeyStatus())
+	c.JSON(http.StatusOK, h.repo.PlatformKimiKeyStatus(provider))
+}
+
+func normalizeKimiProvider(provider string) string {
+	if strings.EqualFold(strings.TrimSpace(provider), "deepseek") {
+		return "deepseek"
+	}
+	return "kimi"
 }

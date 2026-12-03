@@ -273,6 +273,12 @@ func (r *CatalogRepo) AgentShadowsTemplateOutside(agent domain.AgentDefinition, 
 func (r *CatalogRepo) WorkflowNamesUsingAgent(agent domain.AgentDefinition) []string {
 	var names []string
 	for _, workflow := range r.Workflows() {
+		// A project-owned role can only be referenced by workflows in its
+		// project.  Do not let an unrelated project's stale/colliding node
+		// prevent deleting the role. Shared roles remain globally referenced.
+		if strings.TrimSpace(agent.ProjectID) != "" && !agent.Shared && workflow.ProjectID != agent.ProjectID {
+			continue
+		}
 		if r.AgentShadowsTemplateOutside(agent, workflow.ProjectID) {
 			continue
 		}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -27,6 +28,8 @@ type dockerSandbox struct {
 	mu                  sync.Mutex
 	browserMu           sync.Mutex
 	started             bool
+	cliSetupOnce        sync.Once
+	cliSetupGate        chan struct{}
 	// execGate lets parallel branches exec concurrently (read side) while a
 	// cwd-recovery Recreate (write side) waits for them instead of docker
 	// rm-ing the container under a sibling's running command.
@@ -68,16 +71,34 @@ func removeDockerSandbox(ctx context.Context, container, image string) {
 	ctx, cancel := context.WithTimeout(ctx, dockerTeardownTimeout)
 	defer cancel()
 	if strings.TrimSpace(container) != "" {
-		_ = exec.CommandContext(ctx, "docker", "rm", "-f", dockerScriptContainerName(container)).Run()
-		removeDockerBrowser(ctx, container)
-		_ = exec.CommandContext(ctx, "docker", "rm", "-f", container).Run()
+		_ = removeDockerWorkspaceContainers(ctx, container)
 	}
 	if ephemeralDockerImage(image) {
 		_ = exec.CommandContext(ctx, "docker", "rmi", "-f", image).Run()
 	}
 }
 
-const dockerTeardownTimeout = 60 * time.Second
+const (
+	dockerTeardownTimeout    = 60 * time.Second
+	legacyDockerScriptSuffix = "-scripts"
+)
+
+func removeDockerWorkspaceContainers(ctx context.Context, container string) error {
+	// Older runs can still own a script companion. Reclaim it with the workspace.
+	if err := removeDockerContainer(ctx, container+legacyDockerScriptSuffix); err != nil {
+		return err
+	}
+	removeDockerBrowser(ctx, container)
+	return removeDockerContainer(ctx, container)
+}
+
+func removeDockerContainer(ctx context.Context, name string) error {
+	out, err := exec.CommandContext(ctx, "docker", "rm", "-f", name).CombinedOutput()
+	if err != nil && !dockerObjectGone(string(out), err) {
+		return fmt.Errorf("remove Docker container %s: %w: %s", name, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
 
 // dockerAvailable keeps run teardown from spawning processes on control planes
 // that only ever use the local driver. Cleanup runs per finished run and on a
@@ -144,29 +165,89 @@ func (s *dockerSandbox) Exec(ctx context.Context, command CommandSpec, sink Even
 	return out, err
 }
 
-func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink EventSink) (string, error) {
-	if trustedScriptCommand(command) {
-		return s.execScript(ctx, command, sink)
-	}
-	if maskedAgentCommand(command) {
-		if err := s.refreshAgentMasks(ctx); err != nil {
-			return "", err
-		}
-	}
-	args := []string{"exec"}
-	for _, environment := range appendEnvironment(nil, s.profile.Environment, command.environment) {
-		args = append(args, "-e", environment)
-	}
-	cliPath, err := s.onDemandCLIPath(ctx, command)
+func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink EventSink) (out string, err error) {
+	command, cliPath, err := s.prepareSOPCLI(ctx, command)
 	if err != nil {
 		return "", err
+	}
+	if err := s.syncConversationFiles(ctx); err != nil {
+		return "", err
+	}
+	args := []string{"exec"}
+	if command.Stdin != nil || isManagedClaude(command) {
+		args = append(args, "-i")
+	}
+	for _, environment := range appendEnvironment(nil, s.profile.Environment, command.environment) {
+		args = append(args, "-e", environment)
 	}
 	if cliPath != "" {
 		args = append(args, "-e", "AGENTFLOW_RUNTIME_CLI_PATH="+cliPath)
 	}
+	toolchain := s.toolchainExecEnv()
+	args = append(args, toolchain...)
 	args = append(args, s.name)
-	args = append(args, dockerWorkspaceExecArgv(command.Argv)...)
-	return runCommand(exec.CommandContext(ctx, "docker", args...), sink)
+	argv := dockerWorkspaceExecArgv(command.Argv)
+	if command.WorkingDir != "" {
+		argv = append([]string{"sh", "-lc", dockerMCPCallLaunch + dockerCLISharedPathSetup +
+			`cd "$1" && shift && exec "$@"`, "conversation", command.WorkingDir}, dropShellLoginFlag(command.Argv)...)
+	}
+	processFile := ""
+	if command.OwnProcessGroup {
+		processFile = filepath.Join(s.requirements.ConversationRoot, "home", "tmp", fmt.Sprintf("process-%d.pid", time.Now().UnixNano()))
+		argv = dockerConversationProcessArgv(processFile, argv)
+		defer func() {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			stopArgs := append(append(append([]string{"exec"}, toolchain...), s.name), dockerConversationStopArgv(processFile)...)
+			if stopErr := exec.CommandContext(stopCtx, "docker", stopArgs...).Run(); stopErr != nil {
+				// Cleanup happens after the command returns and may race with
+				// container/workspace teardown. Do not turn a successful CLI run
+				// into a failed run solely because its supervisor disappeared.
+				if err != nil {
+					err = errors.Join(err, fmt.Errorf("停止 CLI 子进程失败: %w", stopErr))
+				}
+			}
+		}()
+	}
+	args = append(args, argv...)
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Stdin = command.Stdin
+	return runCommand(cmd, sink, command)
+}
+
+// syncConversationFiles copies files generated after the Docker container was
+// created. Directory bind mounts can retain an older inode on cluster Docker
+// runtimes, so Kimi's dynamic agent and approval files must be copied into the
+// live container immediately before starting the CLI. This also repairs
+// single-file mounts that Docker created as directories when their source file
+// did not exist yet.
+func (s *dockerSandbox) syncConversationFiles(ctx context.Context) error {
+	root := strings.TrimSpace(s.requirements.ConversationRoot)
+	if root == "" {
+		return nil
+	}
+	for _, name := range []string{"home/kimi-agent.md", "home/native-approval.py", "home/.kimi-code/config.toml"} {
+		source := filepath.Join(root, filepath.FromSlash(name))
+		if _, err := os.Stat(source); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("inspect conversation file %s: %w", source, err)
+		}
+		destination := filepath.Join(root, filepath.FromSlash(name))
+		parent := filepath.Dir(destination)
+		if output, err := exec.CommandContext(ctx, "docker", "exec", s.name, "mkdir", "-p", parent).CombinedOutput(); err != nil {
+			return fmt.Errorf("prepare conversation file directory %s: %w: %s", name, err, strings.TrimSpace(string(output)))
+		}
+		if name == "home/.kimi-code/config.toml" {
+			if output, err := exec.CommandContext(ctx, "docker", "exec", s.name, "rm", "-rf", "--", destination).CombinedOutput(); err != nil {
+				return fmt.Errorf("prepare Kimi config %s: %w: %s", name, err, strings.TrimSpace(string(output)))
+			}
+		}
+		if output, err := exec.CommandContext(ctx, "docker", "cp", source, s.name+":"+destination).CombinedOutput(); err != nil {
+			return fmt.Errorf("同步对话文件 %s: %w: %s", name, err, strings.TrimSpace(string(output)))
+		}
+	}
+	return nil
 }
 
 // dockerWorkspaceExecArgv runs argv inside /workspace without docker exec -w.
@@ -175,7 +256,7 @@ func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink 
 // PATH; helper bin is prepended after that, and an inner `sh -lc` is demoted
 // to `sh -c` so a second login does not wipe the workspace bin.
 func dockerWorkspaceExecArgv(argv []string) []string {
-	launch := dockerMCPCallLaunch
+	launch := dockerMCPCallLaunch + "PATH=$PATH:" + dockerCLISharedPath + "\nexport PATH\n"
 	if len(argv) == 0 {
 		return []string{"sh", "-lc", launch + "pwd"}
 	}
@@ -183,7 +264,7 @@ func dockerWorkspaceExecArgv(argv []string) []string {
 }
 
 const dockerMCPCallLaunch = `cd /workspace || exit
-if [ -x /workspace/.agentflow/runtime/bin/agentflow ]; then
+if [ -x /workspace/.agentflow/runtime/bin/agentflow-helper ]; then
   PATH=/workspace/.agentflow/runtime/bin:$PATH
   export PATH
 fi
@@ -191,19 +272,77 @@ if [ -n "${AGENTFLOW_RUNTIME_CLI_PATH:-}" ] && [ -d "$AGENTFLOW_RUNTIME_CLI_PATH
   PATH=$PATH:$AGENTFLOW_RUNTIME_CLI_PATH
   export PATH
 fi
-`
+` + toolchainPathSetup
 
-// onDemandCLIPath installs Claude Code for sandboxes of the published runtime
-// image, which does not bundle it, and returns the mounted bin directory. It is
-// appended to PATH so a CLI shipped by an older image still takes precedence.
+// prepareSOPCLI is limited to the default binaries of registered providers.
+// Explicit executable paths, shell tasks and already prepared chat commands
+// retain their original argv.
+func (s *dockerSandbox) prepareSOPCLI(ctx context.Context, command CommandSpec) (CommandSpec, string, error) {
+	spec, ok := onDemandCLICatalog()[command.Provider]
+	if !ok || len(command.Argv) == 0 || command.Argv[0] != spec.Binary {
+		return command, "", nil
+	}
+	// Probe with the normal command user's PATH. This also finds installs
+	// from earlier nodes without running the privileged preparation again.
+	args := []string{"exec"}
+	path, hasPath := command.environment["PATH"]
+	if !hasPath {
+		path, hasPath = s.profile.Environment["PATH"]
+	}
+	if hasPath {
+		args = append(args, "-e", "PATH="+path)
+	}
+	args = append(append(args, s.toolchainExecEnv()...), s.name)
+	args = append(args, dockerWorkspaceExecArgv([]string{"sh", "-c", dockerCLIProbe, "loopforge-cli-probe", spec.Binary})...)
+	output, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
+	if err == nil {
+		return command, "", nil
+	}
+	if !isDockerCLIMissing(err) {
+		return command, "", fmt.Errorf("探测沙箱 CLI %s 失败：%w: %s", spec.Binary, err, conversationSetupOutput(output))
+	}
+	// The published image can use the existing, shared host installations.
+	// Other sandboxes prepare the official CLI in the current container.
+	cliPath, err := s.onDemandCLIPath(ctx, command)
+	if err != nil || cliPath != "" {
+		return command, cliPath, err
+	}
+	binary, err := s.ensureDockerCLI(ctx, command.Provider, "/workspace")
+	if err != nil {
+		return command, "", err
+	}
+	command.Argv = append([]string{binary}, command.Argv[1:]...)
+	return command, "", nil
+}
+
+func isDockerCLIMissing(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == 127
+}
+
+// onDemandCLIPath installs a CLI the published runtime image does not bundle
+// (Claude Code and the npm agent CLIs) for sandboxes of that image, and returns
+// the mounted bin directory. It is appended to PATH so a CLI shipped by an
+// older image still takes precedence.
 func (s *dockerSandbox) onDemandCLIPath(ctx context.Context, command CommandSpec) (string, error) {
-	if command.Provider != "claude-code" || len(command.Argv) == 0 || command.Argv[0] != "claude" || RuntimeCLIDir() == "" || isolatedRuntimeImage(s.dockerfile) == "" {
+	if len(command.Argv) == 0 || RuntimeCLIDir() == "" || isolatedRuntimeImage(s.dockerfile) == "" {
 		return "", nil
 	}
-	if _, err := EnsureClaudeCode(ctx); err != nil {
+	spec, ok := onDemandCLICatalog()[command.Provider]
+	if !ok || spec.Bundled || spec.Script != "" || command.Argv[0] != spec.Binary {
+		return "", nil
+	}
+	if spec.Engine == "claude-code" {
+		if _, err := EnsureClaudeCode(ctx); err != nil {
+			return "", err
+		}
+		return ClaudeCodeBinDir(), nil
+	}
+	path, err := InstallOnDemandCLI(ctx, spec.Engine)
+	if err != nil {
 		return "", err
 	}
-	return ClaudeCodeBinDir(), nil
+	return filepath.Dir(path), nil
 }
 
 func dropShellLoginFlag(argv []string) []string {
@@ -230,14 +369,7 @@ func dropShellLoginFlag(argv []string) []string {
 }
 
 func (s *dockerSandbox) Recreate(ctx context.Context) error {
-	s.mu.Lock()
-	s.started = false
-	name := s.name
-	s.mu.Unlock()
-	_ = exec.CommandContext(ctx, "docker", "rm", "-f", dockerScriptContainerName(name)).Run()
-	removeDockerBrowser(ctx, name)
-	_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
-	return s.ensureStarted(ctx)
+	return s.start(ctx, true)
 }
 
 // invalidate drops the cached started flag without docker rm. The next
@@ -331,10 +463,6 @@ func dockerInterruptExcerpt(out string) string {
 
 const dockerInterruptTailLines = 5
 
-func dockerContainerReusable(source string, sourceErr error, workspace string) bool {
-	return sourceErr == nil && dockerBindMatchesWorkspace(source, workspace)
-}
-
 func isDockerCwdUnsafe(out string, err error) bool {
 	if err == nil {
 		return false
@@ -343,12 +471,36 @@ func isDockerCwdUnsafe(out string, err error) bool {
 	return strings.Contains(msg, "outside of container mount") || strings.Contains(msg, "container breakout") || strings.Contains(msg, "oci runtime exec failed") || strings.Contains(msg, "exit status 126")
 }
 
-func dockerWorkspaceBindSource(ctx context.Context, name string) (string, error) {
-	out, err := exec.CommandContext(ctx, "docker", "inspect", "-f", `{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}`, name).CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("docker inspect mounts: %w: %s", err, out)
+type dockerWorkspaceMounts struct {
+	source      string
+	legacyMasks bool
+}
+
+func inspectDockerWorkspaceMounts(ctx context.Context, name string) (*dockerWorkspaceMounts, error) {
+	out, err := exec.CommandContext(ctx, "docker", "inspect", "--type", "container", "--format", `{{json .Mounts}}`, name).CombinedOutput()
+	if dockerObjectGone(string(out), err) {
+		return nil, nil
 	}
-	return strings.TrimSpace(string(out)), nil
+	if err != nil {
+		return nil, fmt.Errorf("docker inspect mounts: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	var mounts []struct {
+		Destination, Source string
+	}
+	if err := json.Unmarshal(out, &mounts); err != nil {
+		return nil, fmt.Errorf("decode Docker mounts for %s: %w", name, err)
+	}
+	workspace := &dockerWorkspaceMounts{}
+	for _, mount := range mounts {
+		switch mount.Destination {
+		case "/workspace":
+			workspace.source = mount.Source
+		case "/workspace/.agentflow/isolation/empty-dir", "/workspace/.agentflow/isolation/empty-file":
+			// Older containers keep these binds even when restarted.
+			workspace.legacyMasks = true
+		}
+	}
+	return workspace, nil
 }
 
 func dockerBindMatchesWorkspace(source, workspace string) bool {
@@ -609,27 +761,32 @@ func staleCachedDockerImages(listed []string, keep, inUse map[string]struct{}) [
 }
 
 func (s *dockerSandbox) ensureStarted(ctx context.Context) error {
+	return s.start(ctx, false)
+}
+
+func (s *dockerSandbox) start(ctx context.Context, recreate bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.started {
+	if s.started && !recreate {
 		return nil
 	}
+	s.started = false
 	name, workspace, p := s.name, s.workspace, s.profile
-	if err := exec.CommandContext(ctx, "docker", "inspect", name).Run(); err == nil {
-		source, sourceErr := dockerWorkspaceBindSource(ctx, name)
-		if dockerContainerReusable(source, sourceErr, workspace) {
-			if startErr := exec.CommandContext(ctx, "docker", "start", name).Run(); startErr != nil {
-				_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
-			} else if readyErr := waitDockerWorkspaceReady(ctx, name); readyErr != nil {
-				_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
-			} else {
-				s.started = true
-				return nil
+	mounts, err := inspectDockerWorkspaceMounts(ctx, name)
+	if err != nil {
+		return err
+	}
+	if mounts != nil {
+		if !dockerBindMatchesWorkspace(mounts.source, workspace) {
+			return fmt.Errorf("docker sandbox %s is bound to %s, not %s", name, mounts.source, workspace)
+		}
+		if !recreate && !mounts.legacyMasks {
+			if err := exec.CommandContext(ctx, "docker", "start", name).Run(); err == nil {
+				if err := waitDockerWorkspaceReady(ctx, name); err == nil {
+					s.started = true
+					return nil
+				}
 			}
-		} else if sourceErr != nil {
-			_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
-		} else {
-			return fmt.Errorf("docker sandbox %s is bound to %s, not %s", name, source, workspace)
 		}
 	}
 	built, err := ensureDockerImage(ctx, workspace, s.dockerfile)
@@ -637,7 +794,6 @@ func (s *dockerSandbox) ensureStarted(ctx context.Context) error {
 		return err
 	}
 	image := built
-	s.builtImage = built
 	args := []string{"create", "--name", name, "--init", "--cap-drop=ALL", "--security-opt", "no-new-privileges", "-v", workspace + ":/workspace"}
 	// Native installs own private (0700) workspaces as the service user.
 	// A root image without DAC capabilities cannot access another UID's bind.
@@ -652,20 +808,62 @@ func (s *dockerSandbox) ensureStarted(ctx context.Context) error {
 			args = append(args, "--user", fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()))
 		}
 	}
-	if network := strings.TrimSpace(os.Getenv("AGENTFLOW_DOCKER_NETWORK")); network != "" {
+	network := strings.TrimSpace(os.Getenv("AGENTFLOW_DOCKER_NETWORK"))
+	if s.requirements.ConversationRoot != "" || s.requirements.RunnerLoginRelay {
+		_, relayNetwork, err := conversationDockerAccess(ctx)
+		if err != nil {
+			return err
+		}
+		if relayNetwork != "" {
+			network = relayNetwork
+		}
+		args = append(args, "--add-host", "host.docker.internal:host-gateway")
+	}
+	if network != "" {
 		args = append(args, "--network", network)
 	}
-	maskArgs, err := dockerAgentConfigMasks(workspace)
-	if err != nil {
-		return err
+	if root := s.requirements.ConversationRoot; root != "" {
+		// Do not bind the whole conversation root read-only and then mount
+		// writable children below it. Docker/runc on some cluster nodes tries
+		// to create those child mountpoints in the read-only parent and fails
+		// with "mkdirat ... read-only file system". The root itself is only a
+		// namespace anchor; the children below are the paths the CLI needs.
+		args = append(args,
+			"-v", filepath.Join(root, "home")+":"+filepath.Join(root, "home"),
+			"-v", workspace+":"+filepath.Join(root, "ws"),
+		)
+		attachments := filepath.Join(root, "attachments")
+		if info, err := os.Stat(attachments); err == nil && info.IsDir() {
+			// Attachments are immutable inputs for the CLI. Mount this subtree
+			// explicitly because the conversation root is intentionally not
+			// mounted as a whole on cluster Docker/runc runtimes.
+			args = append(args, "-v", attachments+":"+attachments+":ro")
+		} else if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("inspect conversation attachments %s: %w", attachments, err)
+		}
+		// These generated files live at the conversation root rather than
+		// under home/ws. Mount them individually; mounting the whole root and
+		// then mounting writable children breaks on some cluster runtimes.
+		for _, name := range []string{"native-approval.py", "kimi-agent.md", "kimi-system.md", "current-mcp.json", "current-settings.json"} {
+			file := filepath.Join(root, name)
+			if _, err := os.Stat(file); err == nil {
+				args = append(args, "-v", file+":"+file+":ro")
+			} else if !os.IsNotExist(err) {
+				return fmt.Errorf("inspect conversation asset %s: %w", file, err)
+			}
+		}
+		guards, err := conversationGuardMounts(root)
+		if err != nil {
+			return err
+		}
+		args = append(args, guards...)
 	}
-	args = append(args, maskArgs...)
 	stateArgs, err := dockerAgentStateMountRequirements(s.requirements)
 	if err != nil {
 		return err
 	}
 	args = append(args, stateArgs...)
-	if cliDir := RuntimeCLIDir(); cliDir != "" && image == isolatedRuntimeImage(s.dockerfile) {
+	if cliDir := RuntimeCLIDir(); cliDir != "" {
 		if err := os.MkdirAll(cliDir, 0o755); err != nil {
 			return fmt.Errorf("prepare runtime CLI directory: %w", err)
 		}
@@ -679,6 +877,14 @@ func (s *dockerSandbox) ensureStarted(ctx context.Context) error {
 	} else {
 		args = append(args, image, "sh", "-lc", "trap : TERM INT; sleep infinity & wait")
 	}
+	// Resolve the replacement image and mounts before retiring a workspace with
+	// legacy masks. Its new container ID invalidates old preparation receipts.
+	if mounts != nil || recreate {
+		if err := removeDockerWorkspaceContainers(ctx, name); err != nil {
+			return err
+		}
+	}
+	s.builtImage = built
 	if out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput(); err != nil {
 		dropEphemeralDockerImage(s.builtImage)
 		s.builtImage = ""
