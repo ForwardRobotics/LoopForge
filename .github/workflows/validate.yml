@@ -55,6 +55,9 @@ jobs:
       - name: Build frontend
         working-directory: local/tools/tcmcp/web
         run: npm ci && npm run build
+      - name: LoopForge alternate failure test
+        working-directory: local
+        run: exit 2
 
   curl-install:
     # Once per workflow, outside the Python 3.8/3.12 matrix. The script
