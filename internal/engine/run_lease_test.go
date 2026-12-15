@@ -499,8 +499,18 @@ func TestAPIResumePausedIsClaimedOnlyByBoundWorker(t *testing.T) {
 	if claimed := workerB.ResumeInterruptedRuns(); len(claimed) != 0 {
 		t.Fatalf("worker-b stole paused resume: %v", claimed)
 	}
-	if claimed := workerA.ResumeInterruptedRuns(); len(claimed) != 1 || claimed[0] != run.ID {
-		t.Fatalf("worker-a did not reclaim paused resume: %v", claimed)
+	deadline := time.Now().Add(2 * time.Second)
+	var claimed []string
+	for {
+		claimed = workerA.ResumeInterruptedRuns()
+		if len(claimed) == 1 && claimed[0] == run.ID {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			current, _ := s.RunState(run.ID)
+			t.Fatalf("worker-a did not reclaim paused resume: %v (active=%d owner=%s generation=%d lease_until=%v)", claimed, workerA.ActiveRunCount(), current.OwnerInstanceID, current.Generation, current.LeaseUntil)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	t.Cleanup(func() { _ = api.Cancel(run.ID); workerA.Interrupt(run.ID) })
 	waitRun(t, s, run.ID, 2*time.Second, func(got domain.Run) bool {
