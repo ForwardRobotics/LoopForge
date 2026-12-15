@@ -4,6 +4,11 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+command -v rg >/dev/null 2>&1 || {
+  echo "ripgrep (rg) is required for validation." >&2
+  exit 1
+}
+
 echo "[1/6] Checking forbidden public content"
 if rg --hidden -n \
   -e 'Tencent/multi-agents-dev-workflow-open-source' \
