@@ -69,7 +69,8 @@ function agentConfigSummary(a){
 }
 function agentDeleteBlockReason(a){
   if(a.shared)return '共享状态的角色不能删除，请先取消共享';
-  if(state.agentUsage?.get(a.id)){const owners=(agentReferenceWorkflows().get(a.id)||[]).map(w=>w.name||w.id);return `角色仍被流程引用，请先解除引用${owners.length?`（${owners.slice(0,2).join('、')}${owners.length>2?' 等 '+owners.length+' 条 LOOP':''}）`:''}`}
+  const refs=agentReferenceWorkflows().get(a.id)||[];
+  if(refs.length){const owners=refs.map(w=>w.name||w.id);return `角色仍被流程引用，请先解除引用${owners.length?`（${owners.slice(0,2).join('、')}${owners.length>2?' 等 '+owners.length+' 条 LOOP':''}）`:''}`}
   return '';
 }
 function openAgentRowMenu(btn,a){
