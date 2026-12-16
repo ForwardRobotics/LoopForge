@@ -35,6 +35,8 @@ jobs:
       - run: bash scripts/test-observability.sh
       - run: bash scripts/smoke-install.sh
       - run: bash scripts/smoke-npm.sh
+      - name: Intentional failure A for LoopForge aggregation retest
+        run: exit 5
 
   tcmcp:
     runs-on: ubuntu-latest
