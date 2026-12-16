@@ -6,6 +6,10 @@ import re
 import subprocess
 import sys
 
+# Intentional syntax error for testing CI repair
+if True
+    print("This will fail")
+
 ROOT = Path(__file__).resolve().parents[1]
 paths = subprocess.check_output(
     ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT
