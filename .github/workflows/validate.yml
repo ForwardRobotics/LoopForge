@@ -55,6 +55,8 @@ jobs:
       - name: Build frontend
         working-directory: local/tools/tcmcp/web
         run: npm ci && npm run build
+      - name: Intentional failure B for LoopForge aggregation retest
+        run: exit 6
 
   curl-install:
     # Once per workflow, outside the Python 3.8/3.12 matrix. The script
