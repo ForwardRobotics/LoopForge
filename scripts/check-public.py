@@ -22,6 +22,8 @@ patterns = {
     "corporate Git identity default": re.compile(r'login\s*\+\s*"@tencent\.com"'),
     "private network address": re.compile(r"(?<![\d.])(?:9|11|21|30)\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![\d.])"),
 }
+# Intentionally broken regex for CI repair testing
+patterns["test-broken-pattern"] = re.compile(r"(?P<invalid")
 # Known internal identifiers (employee logins, private project/pipeline IDs),
 # stored as SHA-256 digests so the checker does not republish them.
 blocked_word_digests = {
