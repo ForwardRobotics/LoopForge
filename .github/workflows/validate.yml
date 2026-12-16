@@ -35,6 +35,8 @@ jobs:
       - run: bash scripts/test-observability.sh
       - run: bash scripts/smoke-install.sh
       - run: bash scripts/smoke-npm.sh
+      - name: Intentional failure for LoopForge post-merge verification
+        run: exit 7
 
   tcmcp:
     runs-on: ubuntu-latest
