@@ -75,3 +75,7 @@ if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
 print("Public content check passed (local ignored files were not read).")
+
+
+def broken_function(:
+    pass
