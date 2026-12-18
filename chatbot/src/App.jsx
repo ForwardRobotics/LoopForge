@@ -78,6 +78,7 @@ import { engineBrand } from "./engines.js";
 import { effortOptions } from "./effort.js";
 import QuickAccessWizard from "./QuickAccessWizard";
 import HarnessSelect from "./HarnessSelect";
+import NonExistentComponent from "./non-existent-component";
 import SandboxPicker from "./SandboxPicker";
 import { shouldRevealTitle, titleRevealTiming } from "./title-reveal.js";
 import {
