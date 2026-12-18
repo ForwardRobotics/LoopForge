@@ -14,6 +14,7 @@ import (
 const processWaitDelay = time.Second
 
 func runCommand(cmd *exec.Cmd, sink EventSink) (string, error) {
+	configureProcessGroup(cmd)
 	var buf bytes.Buffer
 	var mu sync.Mutex
 	if sink != nil {
@@ -31,6 +32,9 @@ func runCommand(cmd *exec.Cmd, sink EventSink) (string, error) {
 	err := cmd.Run()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
+	}
+	if cleanupErr := stopProcessGroup(cmd); cleanupErr != nil {
+		err = errors.Join(err, fmt.Errorf("stop process group: %w", cleanupErr))
 	}
 	stdout.flush()
 	stderr.flush()
