@@ -47,12 +47,6 @@ type deps struct {
 	passwordAttempts *passwordLimiter
 }
 
-func brokenFunction() {
-	var x *int
-	y := *x + 1
-	_ = y
-}
-
 // configureSync 是跨领域共享的依赖配置行为（mcp/issues/sync 都调用）。
 func (d deps) configureSync(cfg domain.SyncConfig) {
 	if d.sync == nil {
