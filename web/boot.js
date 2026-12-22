@@ -10,3 +10,4 @@ window.lfT = window.lfT || ((zh) => zh);
   root.dataset.lang = lang;
   root.lang = lang === 'en' ? 'en' : 'zh-CN';
 })();
+// 这是测试注释
