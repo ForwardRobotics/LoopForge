@@ -21,6 +21,7 @@ PUBLIC_IPV4_METADATA = (
 )
 
 
+# 通过容器标记文件和 /proc/1/cgroup 检测容器环境，读取失败时视为非容器。
 def container_host():
     if Path('/.dockerenv').exists() or Path('/run/.containerenv').exists():
         return True
@@ -30,6 +31,7 @@ def container_host():
         return False
 
 
+# 解析并规范化全局 IPv4 地址，其他输入返回空字符串。
 def global_ipv4(text):
     try:
         address = ipaddress.ip_address(text.strip())
@@ -38,6 +40,7 @@ def global_ipv4(text):
     return str(address) if address.version == 4 and address.is_global else ''
 
 
+# 绕过代理请求云厂商元数据，按需获取 AWS 令牌并校验全局 IPv4。
 def metadata_public_ipv4(url, headers, timeout=1):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     headers = dict(headers)
@@ -50,9 +53,11 @@ def metadata_public_ipv4(url, headers, timeout=1):
         return global_ipv4(response.read(64).decode(errors='replace'))
 
 
+# 并发探测元数据服务，在总超时内返回首个有效公网 IPv4，否则返回空字符串。
 def detect_public_ipv4(timeout=1.5):
     answers = queue.Queue()
 
+    # 探测单个元数据端点，将有效结果或空字符串写入队列并捕获异常。
     def probe(url, headers):
         try:
             answers.put(metadata_public_ipv4(url, headers))
@@ -73,10 +78,12 @@ def detect_public_ipv4(timeout=1.5):
     return ''
 
 
+# 按主机和端口生成 HTTP URL，并为包含冒号的 IPv6 主机添加方括号。
 def url_for(host, port):
     return f'http://[{host}]:{port}' if ':' in host else f'http://{host}:{port}'
 
 
+# 根据公网 URL、绑定地址和运行环境生成可访问地址及提示，并执行 URL 校验。
 def access_addresses(port, environ=os.environ, public_ip=''):
     """Return ([(label, url)], note) for the addresses users can open."""
     bind = environ.get('LOOPFORGE_BIND', '0.0.0.0')
@@ -126,6 +133,7 @@ def access_addresses(port, environ=os.environ, public_ip=''):
     return entries, f'No public IP detected. On a cloud host, open http://<public IP>:{port} and allow TCP {port} in the security group/firewall.'
 
 
+# 复用地址校验，并在设置公网 URL 时更新 .env 中对应配置。
 def prepare_address(port, environ=os.environ):
     access_addresses(port, environ)
     public = environ.get('LOOPFORGE_PUBLIC_URL', '').rstrip('/')
