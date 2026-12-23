@@ -41,6 +41,11 @@ test('English mode leaves no Chinese in the navigation, the top bar or the ä¸ªäº
   assert.deepEqual(leftoverChinese(roots), []);
   assert.equal(document.querySelector('#settingsSidebar [data-view="settings"] .nav-label').textContent, 'Personal settings');
   assert.equal(document.querySelector('#platformRail [data-view="observability"]').dataset.tooltip, 'Usage');
+  const testButton = document.querySelector('#platformRail .rail-nav button.nav:not([data-view])');
+  assert.ok(testButton);
+  assert.equal(testButton.querySelector('.rail-label').textContent, 'Test');
+  assert.equal(testButton.getAttribute('aria-label'), 'Test');
+  assert.equal(testButton.dataset.tooltip, 'Test');
   window.close();
 });
 

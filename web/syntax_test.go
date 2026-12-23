@@ -2544,7 +2544,7 @@ func TestCodexStyleLeftMiniRailLayout(t *testing.T) {
 		t.Fatal("#platformRail must sit before .platform-sidebar in DOM")
 	}
 
-	// 2. 左侧小栏只留 4 个日常入口和设置；流程模板、运行记录、定时任务收进设置导航。
+	// 2. 左侧小栏保留 4 个既有日常入口、静态测试入口和设置；流程模板、运行记录、定时任务收进设置导航。
 	for _, view := range []string{"collaboration", "observability", "issues", "approvals", "settings"} {
 		needle := `data-view="` + view + `"`
 		sub := page[railIdx:sidebarIdx]
@@ -2577,6 +2577,37 @@ func TestCodexStyleLeftMiniRailLayout(t *testing.T) {
 	}
 	if strings.Index(railNav, `data-view="observability"`) > strings.Index(railNav, `data-view="approvals"`) {
 		t.Fatal("统计 must sit before 待我确认 in #platformRail")
+	}
+	navStart := strings.Index(railNav, `<nav class="rail-nav">`)
+	navEnd := strings.Index(railNav, `</nav>`)
+	if navStart < 0 || navEnd <= navStart {
+		t.Fatal("#platformRail must contain a bounded business navigation")
+	}
+	businessNav := railNav[navStart:navEnd]
+	testButtonOpen := `<button type="button" class="rail-btn nav" data-tooltip="测试" aria-label="测试">`
+	if strings.Count(businessNav, testButtonOpen) != 1 || strings.Count(page, `aria-label="测试"`) != 1 {
+		t.Fatal("#platformRail must contain exactly one accessible 测试 button and no duplicate elsewhere")
+	}
+	testButtonIdx := strings.Index(businessNav, testButtonOpen)
+	approvalsIdx := strings.Index(businessNav, `data-view="approvals"`)
+	if approvalsIdx < 0 || testButtonIdx < approvalsIdx {
+		t.Fatal("测试 must sit after 待我确认 in the business navigation")
+	}
+	testButtonEnd := strings.Index(businessNav[testButtonIdx:], `</button>`)
+	if testButtonEnd < 0 {
+		t.Fatal("测试 button must be closed inside the business navigation")
+	}
+	testButton := businessNav[testButtonIdx : testButtonIdx+testButtonEnd]
+	if !strings.Contains(testButton, `data-icon="flask"`) || !strings.Contains(testButton, `<span class="rail-label">测试</span>`) {
+		t.Fatal("测试 button must use the Harness flask icon and the standard expanded label")
+	}
+	for _, forbidden := range []string{"data-view=", "data-nav-match=", "onclick=", "nav-badge"} {
+		if strings.Contains(testButton, forbidden) {
+			t.Fatalf("static 测试 button must not contain %s", forbidden)
+		}
+	}
+	if strings.Index(railNav, testButtonOpen) > strings.Index(railNav, `class="rail-bottom"`) {
+		t.Fatal("测试 must sit before the bottom navigation controls")
 	}
 	if strings.Contains(page[sidebarIdx:], `data-view="observability"`) {
 		t.Fatal("settings navigation must not duplicate the 统计 entry")
