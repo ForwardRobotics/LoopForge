@@ -29,8 +29,10 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
+// New constructs an *Error with the given kind and message.
 func New(kind Kind, message string) *Error { return &Error{Kind: kind, Message: message} }
 
+// Newf constructs an *Error with the given kind and formatted message.
 func Newf(kind Kind, format string, args ...any) *Error {
 	return &Error{Kind: kind, Message: fmt.Sprintf(format, args...)}
 }
