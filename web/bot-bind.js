@@ -24,3 +24,4 @@
  function poll(login){const timer=setInterval(async()=>{try{const data=await request('/api/bot-bindings/status',{token});if(data.status==='confirmed'){clearInterval(timer);complete(login);}}catch(error){clearInterval(timer);failure(error);}},2500);}
  start().catch(failure);
 })();
+// 初始化企业微信 Bot 账号绑定页面。
