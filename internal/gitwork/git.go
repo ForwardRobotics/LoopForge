@@ -13,6 +13,7 @@ import (
 
 // Run executes git with the context token applied through AuthConfigArgs and
 // Env. Output is trimmed and redacted; on failure it is part of the error.
+// Run 在指定工作目录执行 git 命令，应用上下文 token 与 SSH 环境，并对输出做裁剪和脱敏。
 func Run(ctx context.Context, workspace string, args ...string) (string, error) {
 	token := TokenFrom(ctx)
 	sshEnv, cleanup, err := sshCommandEnvironment(ctx, args)
@@ -41,6 +42,7 @@ const (
 // Watch runs a long git command (clone) like Run, but through procwatch:
 // output is streamed to the context's observer, a command that stops printing
 // is killed, and the error carries only the last lines of output.
+// Watch 通过 procwatch 运行长时 git 命令，支持输出流式上报与 hung 命令检测。
 func Watch(ctx context.Context, workspace string, opts procwatch.Options, args ...string) (string, error) {
 	token := TokenFrom(ctx)
 	sshEnv, cleanup, err := sshCommandEnvironment(ctx, args)
@@ -56,6 +58,7 @@ func Watch(ctx context.Context, workspace string, opts procwatch.Options, args .
 	return text, err
 }
 
+// command 构造带认证参数与环境隔离的 git exec.Cmd。
 func command(ctx context.Context, workspace, token string, sshEnv map[string]string, args []string) *exec.Cmd {
 	dir := CommandDir(workspace)
 	if len(sshEnv) > 0 {
@@ -84,11 +87,13 @@ func command(ctx context.Context, workspace, token string, sshEnv map[string]str
 }
 
 // C runs `git -C workspace args...`.
+// C 以 `-C workspace` 形式调用 Run 的便捷封装。
 func C(ctx context.Context, workspace string, args ...string) (string, error) {
 	return Run(ctx, workspace, append([]string{"-C", workspace}, args...)...)
 }
 
 // RevParse resolves ref to a commit SHA.
+// RevParse 将 ref 解析为 commit SHA。
 func RevParse(ctx context.Context, workspace, ref string) (string, bool) {
 	out, err := C(ctx, workspace, "rev-parse", "--verify", ref+"^{commit}")
 	if err != nil {
