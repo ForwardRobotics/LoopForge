@@ -11,6 +11,7 @@ import (
 // the account and is kept; any password after it is dropped. scp-like
 // `user@host:path` remotes and local paths cannot carry a password and are
 // returned unchanged.
+// StripURLCredentials 移除仓库 URL 中嵌入的凭据，降低敏感信息泄露风险。
 func StripURLCredentials(raw string) string {
 	s := strings.TrimSpace(raw)
 	i := strings.Index(s, "://")
@@ -34,6 +35,7 @@ func StripURLCredentials(raw string) string {
 }
 
 // URLHasCredentials reports whether StripURLCredentials would change raw.
+// URLHasCredentials 判断仓库 URL 是否包含需要清理的凭据信息。
 func URLHasCredentials(raw string) bool {
 	return StripURLCredentials(raw) != strings.TrimSpace(raw)
 }
