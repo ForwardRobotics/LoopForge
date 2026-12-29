@@ -13,6 +13,7 @@ type businessMergeLatency struct {
 	beforeCompletion bool
 }
 
+// 从运行产物中提取交付 MR 信息。
 // Delivery artifacts bind a successful execution round to its own MRs. Later
 // unrelated runs and an issue's editable UpdatedAt must not rewrite that cohort.
 func (r *AnalyticsRepo) businessDeliveryMRs(runs []domain.Run) (map[string][]domain.DeliveryMR, error) {
@@ -44,6 +45,7 @@ func (r *AnalyticsRepo) businessDeliveryMRs(runs []domain.Run) (map[string][]dom
 	return out, nil
 }
 
+// 为 MR 选择合并前后最合适的成功完成时间。
 // completionForMR chooses the latest observed success before merge. A flow
 // which auto-merges before it finishes is classified separately, never clamped
 // to zero. Later retries of the same Run cannot move an earlier merge cohort.
@@ -67,6 +69,7 @@ func completionForMR(events []domain.RunEvent, mergedAt time.Time) time.Time {
 	return after
 }
 
+// 计算每个 MR 从业务完成到合并的延迟样本。
 // Each merged MR is one sample. Repositories in the same requirement may
 // merge on different days, or while another MR is still open.
 func businessCompletionToMerge(item businessIssueTiming, refs map[string][]domain.DeliveryMR, states map[domain.MRDeliveryKey]domain.MRDeliveryState, events map[string][]domain.RunEvent, filter domain.AnalyticsFilter) []businessMergeLatency {

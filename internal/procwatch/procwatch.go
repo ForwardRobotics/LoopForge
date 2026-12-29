@@ -42,12 +42,14 @@ type Observer func(Event)
 
 type observerKey struct{}
 
+// WithObserver 将 observer 绑定到 context，供后续 Run 上报事件。
 // WithObserver attaches the observer that Run reports to. Callers that do not
 // attach one still get the watchdog, timeout and short errors.
 func WithObserver(ctx context.Context, observer Observer) context.Context {
 	return context.WithValue(ctx, observerKey{}, observer)
 }
 
+// observerFrom 从 context 中解包 observer。
 func observerFrom(ctx context.Context) Observer {
 	observer, _ := ctx.Value(observerKey{}).(Observer)
 	return observer
@@ -74,6 +76,7 @@ const (
 	waitDelay     = 5 * time.Second
 )
 
+// Run 启动并等待外部命令执行，实时收集输出，按配置检测超时与卡死并返回尾部输出。
 // Run starts the command build returns and waits for it. build receives the
 // context to bind with exec.CommandContext; Run owns Stdout and Stderr.
 // The returned text is the redacted tail of the output; on failure the error
@@ -165,6 +168,7 @@ func Stopped(err error) bool {
 	return errors.As(err, &stopped)
 }
 
+// watchStall 后台周期检查命令是否长时间无输出，无输出则触发取消。
 func watchStall(ctx context.Context, cancel context.CancelCauseFunc, out *lineWriter, stall time.Duration, done <-chan struct{}) {
 	tick := min(stall/4, time.Second)
 	if tick <= 0 {
@@ -187,6 +191,7 @@ func watchStall(ctx context.Context, cancel context.CancelCauseFunc, out *lineWr
 	}
 }
 
+// settingHint 返回可调整环境变量的提示字符串。
 func settingHint(env string) string {
 	if env == "" {
 		return ""
@@ -194,6 +199,7 @@ func settingHint(env string) string {
 	return "（可用 " + env + " 调整）"
 }
 
+// DurationEnv 从环境变量读取 Go duration，缺失或错误保留默认值。
 // DurationEnv reads a Go duration such as "10m" from name. "0" disables the
 // limit; a missing or malformed value keeps def.
 func DurationEnv(name string, def time.Duration) time.Duration {
@@ -211,6 +217,7 @@ func DurationEnv(name string, def time.Duration) time.Duration {
 	return parsed
 }
 
+// roundDuration 将 duration 按毫秒或秒取整并字符串化。
 func roundDuration(d time.Duration) string {
 	if d < time.Second {
 		return d.Round(time.Millisecond).String()
@@ -218,6 +225,7 @@ func roundDuration(d time.Duration) string {
 	return d.Round(time.Second).String()
 }
 
+// lastLines 取文本最后 n 行。
 func lastLines(text string, n int) string {
 	lines := strings.Split(text, "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
@@ -235,6 +243,7 @@ type lineWriter struct {
 	lastEmit time.Time
 }
 
+// Write 拆分输出中的换行/回车，逐行处理并记录最后活动时间。
 func (w *lineWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -250,6 +259,7 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// endLine 完成当前 pending 行，脱敏、去重计数器、保留到尾部缓冲区并触发回调。
 func (w *lineWriter) endLine(now time.Time) {
 	line := strings.TrimSpace(w.pending.String())
 	w.pending.Reset()
@@ -274,6 +284,7 @@ func (w *lineWriter) endLine(now time.Time) {
 	}
 }
 
+// sameCounter 判断两行是否属于同一个 git 进度百分比计数器重绘。
 func sameCounter(previous, line string) bool {
 	i := strings.Index(line, ": ")
 	if i <= 0 || !strings.Contains(line[i:], "%") {
@@ -282,18 +293,21 @@ func sameCounter(previous, line string) bool {
 	return strings.HasPrefix(previous, line[:i+2])
 }
 
+// flush 将 pending 缓冲区中剩余内容作为一行结束处理。
 func (w *lineWriter) flush() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.endLine(time.Now())
 }
 
+// tail 返回已保留的输出尾部行拼接结果。
 func (w *lineWriter) tail() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return strings.Join(w.lines, "\n")
 }
 
+// lastActivity 返回最后一次输出活动时间，用于卡死检测。
 func (w *lineWriter) lastActivity() time.Time {
 	w.mu.Lock()
 	defer w.mu.Unlock()
