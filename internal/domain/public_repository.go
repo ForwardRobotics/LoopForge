@@ -10,6 +10,7 @@ var githubRepositoryPath = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$
 
 // ParseRepositoryURL adds public hosting without changing the upstream adapter.
 // The prefixed remote identity prevents collisions with enterprise project IDs.
+// ParseRepositoryURL 解析公开仓库地址，并在必要时沿用现有内部仓库解析逻辑。
 func ParseRepositoryURL(raw string) (GongfengRepoInfo, bool) {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimPrefix(s, "git clone ")
